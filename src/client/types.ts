@@ -604,9 +604,15 @@ export interface WaIncomingMessageKey extends WaMessageKey {
     readonly participantAlt?: string
     /** Sender's device id — `0` when the source JID has no `:device` segment. */
     readonly senderDevice: number
+    /**
+     * Author's handle, without the `@`. Absent on self-authored 1:1 stanzas,
+     * where the counterpart's is {@link recipientUsername} instead.
+     */
     readonly senderUsername?: string
     readonly recipientJid?: string
     readonly recipientAlt?: string
+    /** Recipient's handle, without the `@`. */
+    readonly recipientUsername?: string
     /** Server-assigned message id (newsletters / channel messages). */
     readonly serverId?: number
 }
@@ -662,6 +668,8 @@ export interface WaIncomingReceiptEvent extends WaIncomingBaseEvent {
     /** True when the receipt came from another device of the current user (multi-device sync). */
     readonly fromSelfDevice: boolean
     readonly participantJid?: string
+    /** The participant's handle, without the `@`. */
+    readonly participantUsername?: string
     readonly recipientJid?: string
     /**
      * All message ids this receipt acknowledges. For batch read/delivery
@@ -670,6 +678,12 @@ export interface WaIncomingReceiptEvent extends WaIncomingBaseEvent {
      * `externalIds`.
      */
     readonly messageIds: readonly string[]
+}
+
+/** `username` is populated only for `kind: 'set'`. */
+export interface WaOwnUsernameNotificationEvent extends WaIncomingBaseEvent {
+    readonly kind: 'set' | 'delete' | 'modify'
+    readonly username: string | null
 }
 
 export interface WaIncomingPresenceEvent extends WaIncomingBaseEvent {
@@ -954,6 +968,30 @@ export interface WaIncomingFailureEvent extends WaIncomingBaseEvent {
 export interface WaIncomingUnhandledStanzaEvent extends WaIncomingBaseEvent {
     /** Short reason describing why the dispatcher did not match a typed handler. */
     readonly reason: string
+}
+
+/**
+ * One decrypted `<enc>` payload, surfaced before the library decodes it.
+ *
+ * A payload that decrypts but does not decode is otherwise lost: decoding
+ * throws, the stanza is reported through `debug_unhandled_stanza`, and the
+ * bytes go with it – while the decryption has already advanced the ratchet, so
+ * the same ciphertext will never decrypt again. Fires whether or not decoding
+ * then succeeds, which is what makes the failing case observable at all.
+ */
+export interface WaIncomingDecryptedPayloadEvent extends WaIncomingBaseEvent {
+    /**
+     * Which `<enc>` of the stanza produced these bytes, counting from zero.
+     *
+     * A message addressed to several devices carries several, and their
+     * ciphertexts are unrelated: attributing a payload to the wrong `<enc>`
+     * attributes it to the wrong sender.
+     */
+    readonly encIndex: number
+    /** The `<enc>` node's `type` attribute: `msg`, `pkmsg`, `skmsg`, … */
+    readonly encType: string
+    /** The plaintext, unpadded. A copy, so mutating it cannot alter the message the library delivers. */
+    readonly plaintext: Uint8Array
 }
 
 /**
@@ -1508,6 +1546,13 @@ export interface WaClientEventMap {
      */
     readonly blocklist: (event: WaBlocklistResult) => void
     /**
+     * The account's own username changed on another device. `'modify'` is a
+     * payload-less hint - refetch with
+     * {@link WaProfileCoordinator.getOwnUsername}. Accounts on the MEX
+     * account-sync path get a `mex_notification` instead, not both.
+     */
+    readonly own_username: (event: WaOwnUsernameNotificationEvent) => void
+    /**
      * A parsed app-state mutation arriving from a sync – chat mute/star/read/
      * pin/archive/contact/label/etc. changed on another device. Inbound only;
      * this client's own outbound actions surface on `mutation_send`. Use the
@@ -1593,6 +1638,8 @@ export interface WaClientEventMap {
     readonly debug_client_error: (event: { readonly error: Error }) => void
     /** **debug** – incoming stanzas with no registered handler (lets you spot protocol features the lib doesn't model yet). */
     readonly debug_unhandled_stanza: (event: WaIncomingUnhandledStanzaEvent) => void
+    /** **debug** – each decrypted `<enc>` payload, before the library decodes it (fires even when decoding then fails). */
+    readonly debug_decrypted_payload: (event: WaIncomingDecryptedPayloadEvent) => void
     /** **debug** – raw inbound noise frame bytes (before binary-node decode). */
     readonly debug_transport_frame_in: (event: { readonly frame: Uint8Array }) => void
     /** **debug** – raw outbound noise frame bytes (after binary-node encode). */

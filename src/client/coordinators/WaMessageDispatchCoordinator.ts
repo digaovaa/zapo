@@ -600,9 +600,11 @@ export class WaMessageDispatchCoordinator {
             sendOptions.id &&
             (this.deps.persistAllMessageSecrets || needsSecretPersistence(messageWithSecret))
         ) {
-            const meJid = this.deps.getCurrentCredentials()?.meJid ?? ''
             void this.deps.messageSecretStore
-                .set(sendOptions.id, { secret: rawSecret, senderJid: meJid })
+                .set(sendOptions.id, {
+                    secret: rawSecret,
+                    senderJid: this.resolveOutgoingSecretSenderJid()
+                })
                 .catch((error) => {
                     this.deps.logger.warn('failed to persist outgoing message secret', {
                         id: sendOptions.id,
@@ -1480,6 +1482,40 @@ export class WaMessageDispatchCoordinator {
         return WA_ADDRESSING_MODES.PN
     }
 
+    /**
+     * Parent-author JID stored with the outgoing message secret. Peers address
+     * us by LID in `pollCreationMessageKey` during the PN→LID migration, so a
+     * valid `meLid` wins. A malformed LID must not abort the send: fall back to
+     * a normalized `meJid`, then to the empty sender (same recoverable path as
+     * {@link resolveSenderForAddressingMode}).
+     */
+    private resolveOutgoingSecretSenderJid(): string {
+        const credentials = this.deps.getCurrentCredentials()
+        const meLid = credentials?.meLid
+        if (meLid && meLid.includes('@')) {
+            try {
+                return toUserJid(meLid)
+            } catch (error) {
+                this.deps.logger.trace('ignoring malformed me lid jid', {
+                    meLid,
+                    message: toError(error).message
+                })
+            }
+        }
+        const meJid = credentials?.meJid
+        if (meJid && meJid.includes('@')) {
+            try {
+                return toUserJid(meJid)
+            } catch (error) {
+                this.deps.logger.trace('ignoring malformed me jid', {
+                    meJid,
+                    message: toError(error).message
+                })
+            }
+        }
+        return ''
+    }
+
     private resolveSenderForAddressingMode(
         addressingMode: GroupAddressingMode,
         meJid: string
@@ -1514,11 +1550,6 @@ export class WaMessageDispatchCoordinator {
             readonly ciphertext: Uint8Array
         }[]
     }> {
-        const distributionPayload = await writeRandomPadMax16(
-            proto.Message.encode({
-                senderKeyDistributionMessage
-            }).finish()
-        )
         const fanoutDeviceJids =
             await this.deps.fanoutResolver.resolveGroupParticipantDeviceJids(participantUserJids)
         if (fanoutDeviceJids.length === 0) {
@@ -1527,19 +1558,9 @@ export class WaMessageDispatchCoordinator {
                 distributionParticipants: []
             }
         }
-        const fanoutTargetsByAddressKey = new Map<
-            string,
-            {
-                readonly jid: string
-                readonly address: SignalAddress
-            }
-        >()
         const fanoutAddresses: SignalAddress[] = new Array(fanoutDeviceJids.length)
         for (let index = 0; index < fanoutDeviceJids.length; index += 1) {
-            const jid = fanoutDeviceJids[index]
-            const address = parseSignalAddressFromJid(jid)
-            fanoutAddresses[index] = address
-            fanoutTargetsByAddressKey.set(signalAddressKey(address), { jid, address })
+            fanoutAddresses[index] = parseSignalAddressFromJid(fanoutDeviceJids[index])
         }
         const pendingAddresses =
             await this.deps.senderKeyManager.filterParticipantsNeedingDistribution(
@@ -1552,6 +1573,20 @@ export class WaMessageDispatchCoordinator {
                 fanoutDeviceJids,
                 distributionParticipants: []
             }
+        }
+        const fanoutTargetsByAddressKey = new Map<
+            string,
+            {
+                readonly jid: string
+                readonly address: SignalAddress
+            }
+        >()
+        for (let index = 0; index < fanoutAddresses.length; index += 1) {
+            const address = fanoutAddresses[index]
+            fanoutTargetsByAddressKey.set(signalAddressKey(address), {
+                jid: fanoutDeviceJids[index],
+                address
+            })
         }
         const pendingAddressKeys = new Set<string>()
         const pendingTargets: {
@@ -1625,6 +1660,11 @@ export class WaMessageDispatchCoordinator {
                 distributionParticipants: []
             }
         }
+        const distributionPayload = await writeRandomPadMax16(
+            proto.Message.encode({
+                senderKeyDistributionMessage
+            }).finish()
+        )
 
         const distributionEncryptRequests: {
             readonly address: SignalAddress

@@ -13,6 +13,7 @@ import type {
     WaAccountTakeoverNoticeEvent,
     WaBusinessEvent,
     WaIncomingCallEvent,
+    WaIncomingReceiptEvent,
     WaIncomingUnhandledStanzaEvent,
     WaRegistrationCodeEvent
 } from '@client/types'
@@ -24,6 +25,36 @@ import {
     WA_REGISTRATION_NOTIFICATION_TAGS
 } from '@protocol/constants'
 import type { BinaryNode } from '@transport/types'
+
+test('mediaretry notifications reach the media retry runtime and are still acked', async () => {
+    const sent: BinaryNode[] = []
+    const handled: BinaryNode[] = []
+    const handler = createIncomingNotificationHandler({
+        logger: createNoopLogger(),
+        sendNode: async (node) => {
+            sent.push(node)
+        },
+        emitIncomingNotification: () => undefined,
+        emitMexNotification: () => undefined,
+        emitUnhandledStanza: () => undefined,
+        handleMediaRetryNotification: (node) => {
+            handled.push(node)
+        }
+    })
+
+    const node: BinaryNode = {
+        tag: 'notification',
+        attrs: { id: 'mediaretry-2', from: 's.whatsapp.net', type: 'mediaretry' },
+        content: [{ tag: 'error', attrs: { code: '2' } }]
+    }
+    await handler(node)
+
+    assert.equal(handled.length, 1)
+    assert.equal(handled[0], node)
+    assert.equal(sent.length, 1)
+    assert.equal(sent[0].tag, 'ack')
+    assert.equal(sent[0].attrs.type, 'mediaretry')
+})
 
 test('notification ack includes participant only for mediaretry and psa types', async () => {
     const sent: BinaryNode[] = []
@@ -624,4 +655,34 @@ test('call handler emits event but sends nothing when call stanza lacks id or fr
     })
     assert.equal(emitted.length, 1)
     assert.equal(sent.length, 0)
+})
+
+test('receipt exposes the participant username handle without the @ prefix', async () => {
+    const events: WaIncomingReceiptEvent[] = []
+    const handler = createIncomingReceiptHandler({
+        logger: createNoopLogger(),
+        sendNode: async () => undefined,
+        emitIncomingReceipt: (event) => {
+            events.push(event)
+        }
+    })
+
+    await handler({
+        tag: 'receipt',
+        attrs: {
+            id: 'r1',
+            from: '123@g.us',
+            type: 'read',
+            participant: '88880000:2@lid',
+            participant_username: '@joao'
+        }
+    })
+    await handler({
+        tag: 'receipt',
+        attrs: { id: 'r2', from: '88880000@lid', type: 'read' }
+    })
+
+    assert.equal(events.length, 2)
+    assert.equal(events[0].participantUsername, 'joao')
+    assert.equal(events[1].participantUsername, undefined)
 })

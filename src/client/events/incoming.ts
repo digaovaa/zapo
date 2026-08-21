@@ -33,6 +33,7 @@ import {
 } from '@protocol/constants'
 import { isLidJid, normalizeDeviceJid, toUserJid } from '@protocol/jid'
 import type { WaConnectionCode, WaDisconnectReason } from '@protocol/stream'
+import { normalizeUsername } from '@protocol/username'
 import { buildAckNode, buildReceiptNode } from '@transport/node/builders/global'
 import { getFirstNodeChild, getNodeChildrenNonEmptyAttrValuesByTag } from '@transport/node/helpers'
 import type { BinaryNode } from '@transport/types'
@@ -66,6 +67,8 @@ type IncomingNotificationHandlerOptions = IncomingAckRuntime & {
     readonly emitMexNotification: (event: WaMexNotificationEvent) => void
     readonly emitUnhandledStanza: (event: WaIncomingUnhandledStanzaEvent) => void
     readonly syncAppState?: () => Promise<void>
+    /** Resolves a pending media reupload request; never throws. */
+    readonly handleMediaRetryNotification?: (node: BinaryNode) => void
 }
 
 type IncomingGroupNotificationHandlerOptions = IncomingAckRuntime & {
@@ -287,6 +290,9 @@ export function createIncomingReceiptHandler(
                 status: mapped.status,
                 fromSelfDevice: mapped.fromSelfDevice,
                 participantJid: node.attrs.participant,
+                ...(node.attrs.participant_username !== undefined
+                    ? { participantUsername: normalizeUsername(node.attrs.participant_username) }
+                    : {}),
                 recipientJid: node.attrs.recipient,
                 messageIds: extractReceiptIds(node)
             })
@@ -401,6 +407,10 @@ export function createIncomingNotificationHandler(
                     reason: 'notification.mex.parse_failed'
                 })
             }
+        }
+
+        if (notificationType === WA_NOTIFICATION_TYPES.MEDIA_RETRY) {
+            options.handleMediaRetryNotification?.(node)
         }
 
         if (classification === 'out_of_scope') {
